@@ -47,7 +47,7 @@ enum class ModelKind {
     FineGray
 };
 
-enum class PriorKind { None, Laplace, Normal, BarUpdate, Jeffreys };
+enum class PriorKind { None, Laplace, Normal, BarUpdate, Jeffreys, ElasticNet };
 
 enum class ConvergenceKind { Gradient, Lange, Mittal, OneStep, ZhangOles, Kkt, Gap };
 
@@ -126,6 +126,15 @@ struct PriorOptions {
     /// `kind`/`variance`.
     std::vector<PriorKind> kinds;
     std::vector<double> variances;
+
+    /// Mixing fraction in [0, 1] for `PriorKind::ElasticNet`: 1 is pure Laplace
+    /// (L1), 0 is pure Normal (L2). Required when `ElasticNet` is used without
+    /// per-covariate `laplace_fractions`. Matches `createPrior(laplaceFraction=)`.
+    std::optional<double> laplace_fraction;
+
+    /// Optional per-covariate `laplace_fraction` overrides when `kinds`/`variances`
+    /// are supplied; empty uses `laplace_fraction` for every ElasticNet covariate.
+    std::vector<double> laplace_fractions;
 
     /// Lower bounds on the coefficients, each <= 0 (-Inf: none), as glmnet's
     /// `lower.limits`: empty for none; one value bounds every estimated

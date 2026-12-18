@@ -46,9 +46,11 @@ PRIOR_KINDS: Mapping[str, "_cyclops.PriorKind"] = {
     "normal": _cyclops.PriorKind.NORMAL,
     "barupdate": _cyclops.PriorKind.BAR_UPDATE,
     "jeffreys": _cyclops.PriorKind.JEFFREYS,
+    "elasticnet": _cyclops.PriorKind.ELASTIC_NET,
     # Familiar aliases.
     "l1": _cyclops.PriorKind.LAPLACE,
     "l2": _cyclops.PriorKind.NORMAL,
+    "elastic_net": _cyclops.PriorKind.ELASTIC_NET,
 }
 
 CONVERGENCE_KINDS: Mapping[str, "_cyclops.ConvergenceKind"] = {

@@ -346,7 +346,8 @@ PYBIND11_MODULE(_cyclops, m) {
         .value("LAPLACE", PriorKind::Laplace)
         .value("NORMAL", PriorKind::Normal)
         .value("BAR_UPDATE", PriorKind::BarUpdate)
-        .value("JEFFREYS", PriorKind::Jeffreys);
+        .value("JEFFREYS", PriorKind::Jeffreys)
+        .value("ELASTIC_NET", PriorKind::ElasticNet);
 
     py::enum_<ConvergenceKind>(m, "ConvergenceKind")
         .value("GRADIENT", ConvergenceKind::Gradient)
@@ -402,6 +403,8 @@ PYBIND11_MODULE(_cyclops, m) {
         .def_readwrite("force_intercept", &PriorOptions::force_intercept)
         .def_readwrite("kinds", &PriorOptions::kinds)
         .def_readwrite("variances", &PriorOptions::variances)
+        .def_readwrite("laplace_fraction", &PriorOptions::laplace_fraction)
+        .def_readwrite("laplace_fractions", &PriorOptions::laplace_fractions)
         .def_readwrite("lower_bounds", &PriorOptions::lower_bounds);
 
     py::class_<FitOptions>(m, "FitOptions")

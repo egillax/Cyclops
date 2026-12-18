@@ -77,11 +77,12 @@ ModelKind fromModelType(bsccs::ModelType type) {
 
 bsccs::priors::PriorType toPriorType(PriorKind kind) {
     switch (kind) {
-        case PriorKind::None:      return bsccs::priors::NONE;
-        case PriorKind::Laplace:   return bsccs::priors::LAPLACE;
-        case PriorKind::Normal:    return bsccs::priors::NORMAL;
-        case PriorKind::BarUpdate: return bsccs::priors::BAR_UPDATE;
-        case PriorKind::Jeffreys:  return bsccs::priors::JEFFREYS;
+        case PriorKind::None:       return bsccs::priors::NONE;
+        case PriorKind::Laplace:    return bsccs::priors::LAPLACE;
+        case PriorKind::Normal:     return bsccs::priors::NORMAL;
+        case PriorKind::BarUpdate:  return bsccs::priors::BAR_UPDATE;
+        case PriorKind::Jeffreys:   return bsccs::priors::JEFFREYS;
+        case PriorKind::ElasticNet: return bsccs::priors::ELASTIC_NET;
     }
     throw CyclopsError("Unknown prior kind");
 }
@@ -794,6 +795,44 @@ void Model::Impl::applyPrior(const PriorOptions& candidate) {
             throw CyclopsError("Per-covariate priors must supply one kind and one "
                                "variance per covariate");
         }
+        if (!candidate.laplace_fractions.empty() && candidate.laplace_fractions.size() != length) {
+            throw CyclopsError("Per-covariate laplace_fractions must be empty or supply one "
+                               "value per covariate");
+        }
+    }
+
+    auto validFraction = [](double f) { return !std::isnan(f) && f >= 0.0 && f <= 1.0; };
+    const bool anyElasticNet =
+        perCovariate
+            ? std::find(candidate.kinds.begin(), candidate.kinds.end(), PriorKind::ElasticNet) !=
+                  candidate.kinds.end()
+            : candidate.kind == PriorKind::ElasticNet;
+    if (!anyElasticNet && (candidate.laplace_fraction.has_value() || !candidate.laplace_fractions.empty())) {
+        throw CyclopsError("laplace_fraction applies only to elastic net priors");
+    }
+    if (perCovariate) {
+        for (std::size_t i = 0; i < length; ++i) {
+            if (candidate.kinds[i] == PriorKind::ElasticNet) {
+                double frac = 0.0;
+                if (!candidate.laplace_fractions.empty()) {
+                    frac = candidate.laplace_fractions[i];
+                } else if (candidate.laplace_fraction.has_value()) {
+                    frac = *candidate.laplace_fraction;
+                } else {
+                    throw CyclopsError("An elastic net prior needs a laplace_fraction");
+                }
+                if (!validFraction(frac)) {
+                    throw CyclopsError("laplace_fraction must lie in [0, 1]");
+                }
+            }
+        }
+    } else if (candidate.kind == PriorKind::ElasticNet) {
+        if (!candidate.laplace_fraction.has_value()) {
+            throw CyclopsError("An elastic net prior needs a laplace_fraction");
+        }
+        if (!validFraction(*candidate.laplace_fraction)) {
+            throw CyclopsError("laplace_fraction must lie in [0, 1]");
+        }
     }
 
     const bool anyJeffreys =
@@ -831,14 +870,18 @@ void Model::Impl::applyPrior(const PriorOptions& candidate) {
 
     JointPriorPtr jointPrior;
     if (perCovariate) {
+        auto fracAt = [&](std::size_t i) {
+            if (!candidate.laplace_fractions.empty()) return candidate.laplace_fractions[i];
+            return candidate.laplace_fraction.value_or(1.0);
+        };
         auto first = CovariatePrior::makePrior(toPriorType(candidate.kinds[0]),
-                                               candidate.variances[0]);
+                                               candidate.variances[0], fracAt(0));
         auto mixture = bsccs::make_shared<MixtureJointPrior>(first,
                                                              static_cast<int>(length));
         for (std::size_t i = 1; i < length; ++i) {
             mixture->changePrior(
                 CovariatePrior::makePrior(toPriorType(candidate.kinds[i]),
-                                          candidate.variances[i]),
+                                          candidate.variances[i], fracAt(i)),
                 static_cast<int>(i));
         }
         // The exclusion set still applies. R reaches its per-column branch only
@@ -852,10 +895,12 @@ void Model::Impl::applyPrior(const PriorOptions& candidate) {
         jointPrior = mixture;
     } else if (exclude.empty()) {
         jointPrior = bsccs::make_shared<FullyExchangeableJointPrior>(
-            CovariatePrior::makePrior(toPriorType(candidate.kind), candidate.variance));
+            CovariatePrior::makePrior(toPriorType(candidate.kind), candidate.variance,
+                                      candidate.laplace_fraction.value_or(1.0)));
     } else {
         auto single = CovariatePrior::makePrior(toPriorType(candidate.kind),
-                                                candidate.variance);
+                                                candidate.variance,
+                                                candidate.laplace_fraction.value_or(1.0));
         auto mixture = bsccs::make_shared<MixtureJointPrior>(single,
                                                              static_cast<int>(length));
         auto noPrior = bsccs::make_shared<NoPrior>();

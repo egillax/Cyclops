@@ -61,13 +61,17 @@ class Prior:
 
     Args:
         kind: ``"none"``, ``"laplace"`` (``"l1"``), ``"normal"`` (``"l2"``),
-            ``"barupdate"`` or ``"jeffreys"``.
+            ``"elasticnet"``, ``"barupdate"`` or ``"jeffreys"``.
         variance: Prior variance, or ``"cv"`` to select it by cross-validation.
         exclude: Covariate ids left unpenalized.
         force_intercept: By default the intercept is not penalized; set this to
             penalize it. Matches ``createPrior(forceIntercept=)``.
         kinds, variances: Per-covariate overrides; both must be given, each with
             one entry per covariate in covariate-id order.
+        laplace_fraction: Mixing fraction in ``[0, 1]`` for ``"elasticnet"`` priors
+            (``1`` is pure Laplace/L1, ``0`` is pure Normal/L2); scalar or one value
+            per covariate when ``kinds``/``variances`` are given. Matches
+            ``createPrior(laplaceFraction=)``.
         lower_bound: Lower bounds on the coefficients, each 0 or negative
             (``-inf``: none), as glmnet's ``lower.limits``. One number bounds every
             coefficient except the intercept (including on intercept-only designs);
@@ -88,6 +92,7 @@ class Prior:
     force_intercept: bool = False
     kinds: Sequence[str] | None = None
     variances: Sequence[float] | None = None
+    laplace_fraction: float | Sequence[float] | None = None
     lower_bound: float | Sequence[float] | None = None
 
     def _to_options(self) -> "_cyclops.PriorOptions":
@@ -111,6 +116,35 @@ class Prior:
         if self.kinds is not None and self.variances is not None:
             options.kinds = [resolve(PRIOR_KINDS, k, "prior") for k in self.kinds]
             options.variances = [float(v) for v in self.variances]
+
+        has_enet = (
+            any(k == _cyclops.PriorKind.ELASTIC_NET for k in options.kinds)
+            if options.kinds
+            else options.kind == _cyclops.PriorKind.ELASTIC_NET
+        )
+        if has_enet:
+            if self.laplace_fraction is None:
+                raise ValueError("An elastic net prior needs a laplace_fraction")
+            raw_lf = np.atleast_1d(np.asarray(self.laplace_fraction))
+            if raw_lf.ndim != 1 or raw_lf.size == 0 or raw_lf.dtype.kind not in ("i", "u", "f"):
+                raise ValueError(
+                    "laplace_fraction must be one number between 0 and 1, or one for each prior type"
+                )
+            fracs = raw_lf.astype(np.float64, copy=False)
+            if np.isnan(fracs).any() or (fracs < 0.0).any() or (fracs > 1.0).any():
+                raise ValueError(
+                    "laplace_fraction must be one number between 0 and 1, or one for each prior type"
+                )
+            if fracs.size == 1:
+                options.laplace_fraction = float(fracs[0])
+            elif options.kinds and fracs.size == len(options.kinds):
+                options.laplace_fractions = [float(f) for f in fracs]
+            else:
+                raise ValueError(
+                    "laplace_fraction must be one number between 0 and 1, or one for each prior type"
+                )
+        elif self.laplace_fraction is not None:
+            raise ValueError("laplace_fraction applies only to elastic net priors")
 
         if self.lower_bound is not None:
             raw = np.atleast_1d(np.asarray(self.lower_bound))
@@ -422,10 +456,17 @@ class CyclopsModel:
         return self
 
     def _set_options(self) -> None:
-        # logistic "auto" with a Laplace prior keeps the Newton-first path, and with
-        # it the default of merging duplicate columns
-        kinds = [self._prior.kind, *(self._prior.kinds or [])]
-        l1_prior = any(k.strip().lower() in ("laplace", "l1") for k in kinds)
+        # logistic "auto" with an L1 part in its prior (Laplace, or an elastic net
+        # with laplace_fraction > 0) keeps the Newton-first path, and with it the
+        # default of merging duplicate columns
+        active_kinds = self._prior.kinds if self._prior.kinds is not None else [self._prior.kind]
+        kinds = [k.strip().lower() for k in active_kinds]
+        has_laplace = any(k in ("laplace", "l1") for k in kinds)
+        has_enet_l1 = False
+        if any(k in ("elasticnet", "elastic_net") for k in kinds) and self._prior.laplace_fraction is not None:
+            raw_lf = np.atleast_1d(np.asarray(self._prior.laplace_fraction, dtype=np.float64))
+            has_enet_l1 = bool(np.any(raw_lf > 0.0))
+        l1_prior = has_laplace or has_enet_l1
         self._handle.set_options(
             self._control._to_options(
                 self._data.model_type, self._data.n_covariates, l1_prior

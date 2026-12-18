@@ -1004,3 +1004,97 @@ def test_lower_bound_default_control_certifies_large_laplace():
     assert res_r.convergence["certified"] == 1.0
     assert 0.0 <= res_r.convergence["gapEstimate"] <= res_r.convergence["tauEff"]
     assert np.all(res_r.coefficients[1:] >= 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Elastic net (createPrior("elasticnet", laplaceFraction=))
+# ---------------------------------------------------------------------------
+
+
+def test_elastic_net_endpoints_match_laplace_and_normal(small):
+    data = CyclopsData.from_arrays(small.X, small.y, "lr", add_intercept=True)
+    ctrl = Control(tolerance=1e-9)
+
+    lap = CyclopsModel(data, prior=Prior("laplace", variance=0.25), control=ctrl).fit()
+    en1 = CyclopsModel(
+        data, prior=Prior("elasticnet", variance=0.25, laplace_fraction=1.0), control=ctrl
+    ).fit()
+    assert en1.converged
+    np.testing.assert_allclose(en1.coefficients, lap.coefficients, atol=1e-6, rtol=1e-6)
+
+    # ElasticNet(v, alpha) has lambda = sqrt(2 / v), so alpha=0 matches Normal(sqrt(v / 2)).
+    nor = CyclopsModel(
+        data, prior=Prior("normal", variance=float(np.sqrt(0.25 / 2.0))), control=ctrl
+    ).fit()
+    en0 = CyclopsModel(
+        data, prior=Prior("elasticnet", variance=0.25, laplace_fraction=0.0), control=ctrl
+    ).fit()
+    assert en0.converged
+    np.testing.assert_allclose(en0.coefficients, nor.coefficients, atol=1e-6, rtol=1e-6)
+
+    en5 = CyclopsModel(
+        data, prior=Prior("elasticnet", variance=0.25, laplace_fraction=0.5), control=ctrl
+    ).fit()
+    assert en5.converged
+    assert not np.allclose(en5.coefficients, lap.coefficients)
+    assert not np.allclose(en5.coefficients, nor.coefficients)
+
+
+def test_elastic_net_cv_per_covariate_and_validation(small):
+    data = CyclopsData.from_arrays(small.X, small.y, "lr", add_intercept=True)
+    n = data.n_covariates
+
+    # Cross-validation works cleanly with elastic net
+    cv_fit = CyclopsModel(
+        data,
+        prior=Prior("elasticnet", variance="cv", laplace_fraction=0.5),
+        control=Control(fold=3, seed=7, threads=2),
+    ).fit()
+    assert cv_fit.converged
+    assert len(cv_fit.variance) == 1 and cv_fit.variance[0] > 0.0
+
+    # Per-covariate elastic net with vector laplace_fraction matches scalar when uniform
+    scalar_fit = CyclopsModel(
+        data, prior=Prior("elasticnet", variance=0.3, laplace_fraction=0.4)
+    ).fit()
+    vec_fit = CyclopsModel(
+        data,
+        prior=Prior(
+            kind="elasticnet",
+            kinds=["none"] + ["elasticnet"] * (n - 1),
+            variances=[1.0] + [0.3] * (n - 1),
+            laplace_fraction=[0.0] + [0.4] * (n - 1),
+        ),
+    ).fit()
+    np.testing.assert_allclose(vec_fit.coefficients, scalar_fit.coefficients, atol=1e-6)
+
+    # Validation matches R createPrior()
+    with pytest.raises(ValueError, match="needs a laplace_fraction"):
+        CyclopsModel(data).set_prior(Prior("elasticnet", variance=0.5))
+    with pytest.raises(ValueError, match="applies only to elastic net"):
+        CyclopsModel(data).set_prior(Prior("laplace", variance=0.5, laplace_fraction=0.5))
+    for bad in (-0.1, 1.1, float("nan"), True, "0.5", [0.2, 0.3]):
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            CyclopsModel(data).set_prior(
+                Prior("elasticnet", variance=0.5, laplace_fraction=bad)  # type: ignore[arg-type]
+            )
+
+    # C++ facade directly enforces missing laplace_fraction too
+    from cyclops import _cyclops
+
+    opts = _cyclops.PriorOptions()
+    opts.kind = _cyclops.PriorKind.ELASTIC_NET
+    opts.variance = 0.5
+    with pytest.raises(CyclopsError, match="needs a laplace_fraction"):
+        CyclopsModel(data)._handle.set_prior(opts)
+
+    # merge_duplicates follows l1_prior (True for laplace_fraction > 0, False for 0.0)
+    X_dup = np.column_stack([small.X, small.X[:, 0]])
+    data_dup = CyclopsData.from_arrays(X_dup, small.y, "lr", add_intercept=True)
+    m_l1 = CyclopsModel(data_dup, prior=Prior("elasticnet", 0.1, laplace_fraction=0.5))
+    r_l1 = m_l1.fit()
+    assert r_l1.aliased_groups >= 1
+    m_l2 = CyclopsModel(data_dup, prior=Prior("elasticnet", 0.1, laplace_fraction=0.0))
+    r_l2 = m_l2.fit()
+    assert r_l2.aliased_groups == 0
+
